@@ -1,0 +1,16 @@
+[package]
+name = "glassbar-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GlassBar Windows taskbar, dynamic island, and desktop widgets executable"
+
+[[bin]]
+name = "glassbar"
+path = "src/main.rs"
+
+[dependencies]
+glassbar-core.workspace = true
+glassbar-render.workspace = true
+glassbar-win32.workspace = true
+windows.workspace = true
