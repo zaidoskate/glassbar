@@ -1,11 +1,11 @@
-use crate::d2d::{D2DContext, RenderSurface, TextAlign};
+use crate::d2d::{D2DContext, LayeredSurface, TextAlign};
 use glassbar_core::config::AppConfig;
 use glassbar_core::layout::RectF;
-use glassbar_core::model::{month_calendar_meta, SystemStatus};
+use glassbar_core::model::{month_calendar_meta, CallState, SystemStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickSettingsHit {
-    VolumeSlider(u8), // 0..=100
+    VolumeSlider(u8),
     ToggleMute,
     ToggleIsland,
     ToggleWidgets,
@@ -13,25 +13,31 @@ pub enum QuickSettingsHit {
     OpenConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallFlyoutHit {
+    ToggleMic,
+    OpenCallApp,
+    CallVolumeSlider(u8),
+}
+
 pub fn render_calendar_flyout(
     ctx: &D2DContext,
-    surface: &RenderSurface,
+    surface: &LayeredSurface,
     width: f32,
     height: f32,
     status: &SystemStatus,
     accent: (f32, f32, f32),
-) -> bool {
+) {
     let (ar, ag, ab) = accent;
     surface.begin();
-    surface.clear_transparent();
 
-    surface.draw_glass_card(RectF::new(0.0, 0.0, width, height), 16.0, 0.90);
+    surface.draw_glass_pill(RectF::new(0.0, 0.0, width, height), 20.0, 0.92);
 
     let header = format!("{} {}", status.now.month_name(), status.now.year);
     surface.draw_text(
         &header,
         &ctx.font_title,
-        RectF::new(16.0, 14.0, width - 32.0, 28.0),
+        RectF::new(18.0, 14.0, width - 36.0, 28.0),
         (1.0, 1.0, 1.0, 0.98),
         TextAlign::Left,
     );
@@ -64,8 +70,8 @@ pub fn render_calendar_flyout(
         if is_today {
             surface.fill_rounded(
                 RectF::new(rect.x + 3.0, rect.y + 2.0, rect.w - 6.0, rect.h - 4.0),
-                8.0,
-                (ar, ag, ab, 0.92),
+                10.0,
+                (ar, ag, ab, 0.95),
             );
         }
         surface.draw_text(
@@ -73,7 +79,7 @@ pub fn render_calendar_flyout(
             &ctx.font_body,
             rect,
             if is_today {
-                (0.05, 0.07, 0.10, 1.0)
+                (0.04, 0.06, 0.09, 1.0)
             } else {
                 (0.92, 0.95, 1.0, 0.90)
             },
@@ -81,7 +87,7 @@ pub fn render_calendar_flyout(
         );
     }
 
-    surface.end()
+    surface.present(None);
 }
 
 pub fn quick_settings_hit_test(width: f32, x: f32, y: f32) -> Option<QuickSettingsHit> {
@@ -115,23 +121,22 @@ pub fn quick_settings_hit_test(width: f32, x: f32, y: f32) -> Option<QuickSettin
 
 pub fn render_quick_settings(
     ctx: &D2DContext,
-    surface: &RenderSurface,
+    surface: &LayeredSurface,
     width: f32,
     height: f32,
     status: &SystemStatus,
     cfg: &AppConfig,
     native_hidden: bool,
-) -> bool {
+) {
     let (ar, ag, ab) = cfg.accent_rgb();
     surface.begin();
-    surface.clear_transparent();
 
-    surface.draw_glass_card(RectF::new(0.0, 0.0, width, height), 16.0, 0.92);
+    surface.draw_glass_pill(RectF::new(0.0, 0.0, width, height), 20.0, 0.94);
 
     surface.draw_text(
         "Quick Settings",
         &ctx.font_title,
-        RectF::new(16.0, 14.0, width - 32.0, 26.0),
+        RectF::new(18.0, 14.0, width - 36.0, 26.0),
         (1.0, 1.0, 1.0, 0.98),
         TextAlign::Left,
     );
@@ -144,12 +149,12 @@ pub fn render_quick_settings(
     surface.draw_text(
         &vol_lbl,
         &ctx.font_small,
-        RectF::new(16.0, 44.0, width - 32.0, 18.0),
+        RectF::new(18.0, 44.0, width - 36.0, 18.0),
         (0.80, 0.85, 0.92, 0.88),
         TextAlign::Left,
     );
 
-    let track = RectF::new(16.0, 68.0, width - 32.0, 10.0);
+    let track = RectF::new(18.0, 68.0, width - 36.0, 10.0);
     surface.fill_rounded(track, 5.0, (1.0, 1.0, 1.0, 0.16));
     let fill_w = if status.muted {
         0.0
@@ -160,7 +165,7 @@ pub fn render_quick_settings(
         surface.fill_rounded(
             RectF::new(track.x, track.y, fill_w, track.h),
             5.0,
-            (ar, ag, ab, 0.95),
+            (ar, ag, ab, 0.96),
         );
     }
 
@@ -199,7 +204,7 @@ pub fn render_quick_settings(
     );
 
     let cfg_btn = RectF::new(16.0, 192.0, width - 32.0, 32.0);
-    surface.fill_rounded(cfg_btn, 9.0, (1.0, 1.0, 1.0, 0.10));
+    surface.fill_rounded(cfg_btn, 10.0, (1.0, 1.0, 1.0, 0.10));
     surface.draw_text(
         "Open config.toml",
         &ctx.font_body,
@@ -208,26 +213,113 @@ pub fn render_quick_settings(
         TextAlign::Center,
     );
 
-    surface.end()
+    surface.present(None);
+}
+
+pub fn call_flyout_hit_test(width: f32, x: f32, y: f32) -> Option<CallFlyoutHit> {
+    let half_w = (width - 40.0) * 0.5;
+    let mic_btn = RectF::new(16.0, 52.0, half_w, 36.0);
+    let open_btn = RectF::new(24.0 + half_w, 52.0, half_w, 36.0);
+    let slider = RectF::new(16.0, 114.0, width - 32.0, 26.0);
+
+    if mic_btn.contains(x, y) {
+        Some(CallFlyoutHit::ToggleMic)
+    } else if open_btn.contains(x, y) {
+        Some(CallFlyoutHit::OpenCallApp)
+    } else if slider.contains(x, y) {
+        let ratio = ((x - slider.x) / slider.w).clamp(0.0, 1.0);
+        Some(CallFlyoutHit::CallVolumeSlider(
+            (ratio * 100.0).round() as u8
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn render_call_flyout(
+    ctx: &D2DContext,
+    surface: &LayeredSurface,
+    width: f32,
+    height: f32,
+    call: &CallState,
+    accent: (f32, f32, f32),
+) {
+    let (ar, ag, ab) = accent;
+    surface.begin();
+
+    surface.draw_glass_pill(RectF::new(0.0, 0.0, width, height), 20.0, 0.94);
+
+    // Green live call dot + App name
+    surface.fill_circle(24.0, 28.0, 5.0, (0.22, 0.94, 0.50, 1.0));
+    let title = if call.app_name.is_empty() {
+        "Active Call"
+    } else {
+        call.app_name.as_str()
+    };
+    surface.draw_text(
+        title,
+        &ctx.font_title,
+        RectF::new(38.0, 14.0, width - 54.0, 28.0),
+        (1.0, 1.0, 1.0, 0.98),
+        TextAlign::Left,
+    );
+
+    let half_w = (width - 40.0) * 0.5;
+    draw_toggle_btn(
+        ctx,
+        surface,
+        RectF::new(16.0, 52.0, half_w, 36.0),
+        if call.mic_muted { "Mic Off" } else { "Mic On" },
+        !call.mic_muted,
+        (0.22, 0.92, 0.52),
+    );
+    draw_toggle_btn(
+        ctx,
+        surface,
+        RectF::new(24.0 + half_w, 52.0, half_w, 36.0),
+        "Open App",
+        false,
+        (ar, ag, ab),
+    );
+
+    let vol_lbl = format!(
+        "Call Volume: {}%",
+        (call.call_volume * 100.0).round() as u32
+    );
+    surface.draw_text(
+        &vol_lbl,
+        &ctx.font_small,
+        RectF::new(18.0, 98.0, width - 36.0, 16.0),
+        (0.80, 0.85, 0.92, 0.88),
+        TextAlign::Left,
+    );
+
+    let track = RectF::new(18.0, 120.0, width - 36.0, 10.0);
+    surface.fill_rounded(track, 5.0, (1.0, 1.0, 1.0, 0.16));
+    let fill_w = (track.w * call.call_volume.clamp(0.0, 1.0)).max(2.0);
+    surface.fill_rounded(
+        RectF::new(track.x, track.y, fill_w, track.h),
+        5.0,
+        (0.22, 0.92, 0.52, 0.96),
+    );
+
+    surface.present(None);
 }
 
 fn draw_toggle_btn(
     ctx: &D2DContext,
-    surface: &RenderSurface,
+    surface: &LayeredSurface,
     rect: RectF,
     label: &str,
     active: bool,
     accent: (f32, f32, f32),
 ) {
     let bg = if active {
-        (accent.0, accent.1, accent.2, 0.30)
+        (accent.0, accent.1, accent.2, 0.28)
     } else {
         (1.0, 1.0, 1.0, 0.08)
     };
-    surface.fill_rounded(rect, 9.0, bg);
-    if active {
-        surface.stroke_rounded(rect, 9.0, 1.0, (accent.0, accent.1, accent.2, 0.70));
-    }
+    surface.fill_rounded(rect, 10.0, bg);
     surface.draw_text(
         label,
         &ctx.font_body,

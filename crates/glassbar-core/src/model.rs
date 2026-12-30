@@ -1,34 +1,20 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct WindowItem {
     pub hwnd: isize,
     pub title: String,
     pub process_name: String,
+    pub exe_path: String,
     pub is_active: bool,
     pub is_minimized: bool,
+    /// Optional download progress in `0.0..=1.0` (renders a radial ring around the icon).
+    pub download_progress: Option<f32>,
 }
 
 impl WindowItem {
-    /// Short display label for the taskbar pill.
-    pub fn short_label(&self) -> String {
-        let raw = if !self.process_name.is_empty() {
-            self.process_name
-                .trim_end_matches(".exe")
-                .trim_end_matches(".EXE")
-        } else {
-            self.title.as_str()
-        };
-        let mut chars = raw.chars();
-        match chars.next() {
-            None => "App".to_string(),
-            Some(first) => {
-                let mut out = first.to_uppercase().to_string();
-                out.extend(chars.take(11));
-                out
-            }
-        }
-    }
-
-    /// 1-2 character monogram for compact icon badges.
+    /// 1-2 character fallback monogram when an app icon cannot be extracted.
     pub fn monogram(&self) -> String {
         let src = if !self.process_name.is_empty() {
             self.process_name.as_str()
@@ -41,6 +27,27 @@ impl WindowItem {
         match second {
             Some(s) => format!("{first}{s}"),
             None => first.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallState {
+    pub active: bool,
+    pub app_name: String,
+    pub hwnd: Option<isize>,
+    pub mic_muted: bool,
+    pub call_volume: f32, // 0.0..=1.0
+}
+
+impl Default for CallState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            app_name: String::new(),
+            hwnd: None,
+            mic_muted: false,
+            call_volume: 1.0,
         }
     }
 }
@@ -109,23 +116,19 @@ impl LocalDateTime {
         }
     }
 
-    pub fn format_short_date(&self) -> String {
-        let m = match self.month {
-            1 => "Jan",
-            2 => "Feb",
-            3 => "Mar",
-            4 => "Apr",
-            5 => "May",
-            6 => "Jun",
-            7 => "Jul",
-            8 => "Aug",
-            9 => "Sep",
-            10 => "Oct",
-            11 => "Nov",
-            12 => "Dec",
-            _ => "???",
+    /// Formats date as "Thu 14" per taskbar info pill design.
+    pub fn format_weekday_day(&self) -> String {
+        let wd = match self.weekday {
+            0 => "Sun",
+            1 => "Mon",
+            2 => "Tue",
+            3 => "Wed",
+            4 => "Thu",
+            5 => "Fri",
+            6 => "Sat",
+            _ => "Day",
         };
-        format!("{m} {:02}", self.day)
+        format!("{wd} {}", self.day)
     }
 
     pub fn weekday_name(&self) -> &'static str {
@@ -197,6 +200,17 @@ pub struct MediaState {
     pub artist: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeatherKind {
+    ClearDay,
+    ClearNight,
+    PartlyCloudy,
+    Cloudy,
+    Rain,
+    Snow,
+    Storm,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeatherData {
     pub city: String,
@@ -210,44 +224,140 @@ impl WeatherData {
     pub fn display_temp(&self) -> String {
         if self.fahrenheit {
             let f = self.temp_c * 9.0 / 5.0 + 32.0;
+            format!("{:.0}°", f)
+        } else {
+            format!("{:.0}°", self.temp_c)
+        }
+    }
+
+    pub fn display_temp_unit(&self) -> String {
+        if self.fahrenheit {
+            let f = self.temp_c * 9.0 / 5.0 + 32.0;
             format!("{:.0}°F", f)
         } else {
             format!("{:.0}°C", self.temp_c)
         }
     }
 
-    pub fn condition_label(&self) -> &'static str {
+    pub fn kind(&self) -> WeatherKind {
         match self.weather_code {
             0 => {
                 if self.is_day {
-                    "Clear"
+                    WeatherKind::ClearDay
                 } else {
-                    "Clear Night"
+                    WeatherKind::ClearNight
                 }
             }
-            1..=3 => "Partly Cloudy",
-            45 | 48 => "Foggy",
-            51..=57 => "Drizzle",
-            61..=67 => "Rain",
-            71..=77 => "Snow",
-            80..=82 => "Showers",
-            85 | 86 => "Snow Showers",
-            95..=99 => "Thunderstorm",
-            _ => "Cloudy",
+            1..=2 => WeatherKind::PartlyCloudy,
+            3 | 45 | 48 => WeatherKind::Cloudy,
+            51..=67 | 80..=82 => WeatherKind::Rain,
+            71..=77 | 85 | 86 => WeatherKind::Snow,
+            95..=99 => WeatherKind::Storm,
+            _ => WeatherKind::Cloudy,
         }
+    }
+
+    pub fn condition_label(&self) -> &'static str {
+        match self.kind() {
+            WeatherKind::ClearDay => "Clear",
+            WeatherKind::ClearNight => "Clear Night",
+            WeatherKind::PartlyCloudy => "Partly Cloudy",
+            WeatherKind::Cloudy => "Cloudy",
+            WeatherKind::Rain => "Rain",
+            WeatherKind::Snow => "Snow",
+            WeatherKind::Storm => "Storm",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandNotification {
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    pub duration_ms: u64,
+}
+
+/// FIFO queue so Dynamic Island notifications take turns one after another.
+#[derive(Debug, Default)]
+pub struct NotificationQueue {
+    queue: VecDeque<IslandNotification>,
+    current: Option<(IslandNotification, Instant)>,
+}
+
+impl NotificationQueue {
+    pub fn push(&mut self, notif: IslandNotification) {
+        self.queue.push_back(notif);
+    }
+
+    /// Advances the queue; returns the currently active notification if any.
+    pub fn tick(&mut self, now: Instant) -> Option<&IslandNotification> {
+        if let Some((ref cur, started)) = self.current {
+            if now.duration_since(started) >= Duration::from_millis(cur.duration_ms.max(1200)) {
+                self.current = None;
+            }
+        }
+        if self.current.is_none() {
+            if let Some(next) = self.queue.pop_front() {
+                self.current = Some((next, now));
+            }
+        }
+        self.current.as_ref().map(|(n, _)| n)
+    }
+
+    pub fn current(&self) -> Option<&IslandNotification> {
+        self.current.as_ref().map(|(n, _)| n)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.current.is_none() && self.queue.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TimerState {
+    pub label: String,
+    pub ends_at: Instant,
+    pub total: Duration,
+}
+
+impl TimerState {
+    pub fn start(label: impl Into<String>, secs: u64) -> Self {
+        let total = Duration::from_secs(secs);
+        Self {
+            label: label.into(),
+            ends_at: Instant::now() + total,
+            total,
+        }
+    }
+
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.ends_at.saturating_duration_since(now)
+    }
+
+    pub fn progress(&self, now: Instant) -> f32 {
+        if self.total.as_secs_f32() <= 0.0 {
+            return 1.0;
+        }
+        let rem = self.remaining(now).as_secs_f32();
+        (1.0 - rem / self.total.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    pub fn format_remaining(&self, now: Instant) -> String {
+        let secs = self.remaining(now).as_secs();
+        let m = secs / 60;
+        let s = secs % 60;
+        format!("{m:02}:{s:02}")
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum IslandMode {
     #[default]
-    Idle,
+    Compact,
     VolumeHud,
-    MediaExpanded,
-    Notification {
-        title: String,
-        body: String,
-    },
+    HoveredControls,
+    Notification,
 }
 
 /// Computes calendar cells for a given year/month: `(first_weekday_0_sun, days_in_month)`.
@@ -264,7 +374,6 @@ pub fn month_calendar_meta(year: i32, month: u32) -> (u32, u32) {
         }
         _ => 30,
     };
-    // Sakamoto's algorithm: 0 = Sunday .. 6 = Saturday
     let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if month < 3 { year - 1 } else { year };
     let m_idx = (month.clamp(1, 12) - 1) as usize;
@@ -278,17 +387,16 @@ mod tests {
 
     #[test]
     fn calendar_meta_known_dates() {
-        // Jan 1, 2026 is Thursday (4), 31 days
         assert_eq!(month_calendar_meta(2026, 1), (4, 31));
-        // Feb 2024 is leap year (29 days), Feb 1 2024 is Thursday (4)
         assert_eq!(month_calendar_meta(2024, 2), (4, 29));
-        // Feb 2026 is non-leap year (28 days)
         assert_eq!(month_calendar_meta(2026, 2).1, 28);
     }
 
     #[test]
-    fn time_formatting() {
+    fn time_and_weekday_formatting() {
         let dt = LocalDateTime {
+            weekday: 4,
+            day: 14,
             hour: 0,
             minute: 5,
             second: 9,
@@ -296,5 +404,30 @@ mod tests {
         };
         assert_eq!(dt.format_time(false, false), "12:05 AM");
         assert_eq!(dt.format_time(true, true), "00:05:09");
+        assert_eq!(dt.format_weekday_day(), "Thu 14");
+    }
+
+    #[test]
+    fn notification_queue_takes_turns() {
+        let mut q = NotificationQueue::default();
+        let t0 = Instant::now();
+        q.push(IslandNotification {
+            app: "Mail".into(),
+            title: "First".into(),
+            body: "Hello".into(),
+            duration_ms: 2000,
+        });
+        q.push(IslandNotification {
+            app: "Chat".into(),
+            title: "Second".into(),
+            body: "World".into(),
+            duration_ms: 2000,
+        });
+        assert_eq!(q.tick(t0).unwrap().title, "First");
+        assert_eq!(
+            q.tick(t0 + Duration::from_millis(2500)).unwrap().title,
+            "Second"
+        );
+        assert!(q.tick(t0 + Duration::from_millis(5000)).is_none());
     }
 }

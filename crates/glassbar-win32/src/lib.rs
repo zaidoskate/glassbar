@@ -1,7 +1,9 @@
 pub mod appbar;
+pub mod calls;
 pub mod dpi;
 pub mod glass;
 pub mod hotkey;
+pub mod icons;
 pub mod media;
 pub mod status;
 pub mod taskbar;

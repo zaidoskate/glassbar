@@ -1,5 +1,6 @@
 use glassbar_core::model::WindowItem;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -21,6 +22,7 @@ struct EnumCtx {
     items: Vec<WindowItem>,
     foreground: HWND,
     excluded: Vec<isize>,
+    browser_downloading: bool,
 }
 
 pub fn enumerate_windows(excluded_hwnds: &[isize]) -> Vec<WindowItem> {
@@ -28,6 +30,7 @@ pub fn enumerate_windows(excluded_hwnds: &[isize]) -> Vec<WindowItem> {
         items: Vec::with_capacity(16),
         foreground: unsafe { GetForegroundWindow() },
         excluded: excluded_hwnds.to_vec(),
+        browser_downloading: has_active_browser_download(),
     };
     unsafe {
         let ptr = &mut ctx as *mut EnumCtx;
@@ -52,14 +55,12 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    // Skip owned windows unless explicitly marked WS_EX_APPWINDOW
     if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
         if !owner.0.is_null() && (ex_style & WS_EX_APPWINDOW.0) == 0 {
             return BOOL(1);
         }
     }
 
-    // Skip cloaked UWP / virtual desktop windows
     let mut cloaked: u32 = 0;
     let _ = DwmGetWindowAttribute(
         hwnd,
@@ -85,27 +86,84 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    let process_name = process_name_for_hwnd(hwnd);
+    let (process_name, exe_path) = process_info_for_hwnd(hwnd);
+    let mut download_progress = extract_title_percent(&title);
+    if download_progress.is_none() && ctx.browser_downloading && is_browser_process(&process_name) {
+        // Indeterminate/active download ring for browsers with an active .crdownload/.part file
+        download_progress = Some(0.65);
+    }
+
     ctx.items.push(WindowItem {
         hwnd: raw_id,
         title,
         process_name,
+        exe_path,
         is_active: hwnd == ctx.foreground,
         is_minimized: IsIconic(hwnd).as_bool(),
+        download_progress,
     });
 
     BOOL(1)
 }
 
-fn process_name_for_hwnd(hwnd: HWND) -> String {
+fn extract_title_percent(title: &str) -> Option<f32> {
+    let bytes = title.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'%' && i > 0 {
+            let mut start = i;
+            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < i {
+                if let Ok(num) = title[start..i].parse::<u32>() {
+                    if num > 0 && num < 100 {
+                        return Some(num as f32 / 100.0);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_browser_process(proc_name: &str) -> bool {
+    matches!(
+        proc_name.to_ascii_lowercase().as_str(),
+        "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe"
+    )
+}
+
+fn has_active_browser_download() -> bool {
+    let Ok(profile) = std::env::var("USERPROFILE") else {
+        return false;
+    };
+    let downloads = PathBuf::from(profile).join("Downloads");
+    let Ok(entries) = std::fs::read_dir(downloads) else {
+        return false;
+    };
+    for entry in entries.flatten().take(64) {
+        if let Some(ext) = entry.path().extension().and_then(|e| e.to_str()) {
+            let lower = ext.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "crdownload" | "part" | "opdownload" | "download"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn process_info_for_hwnd(hwnd: HWND) -> (String, String) {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
-            return String::new();
+            return (String::new(), String::new());
         }
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return String::new();
+            return (String::new(), String::new());
         };
         let mut buf = [0u16; 260];
         let mut size = buf.len() as u32;
@@ -118,10 +176,11 @@ fn process_name_for_hwnd(hwnd: HWND) -> String {
         .is_ok();
         let _ = CloseHandle(handle);
         if !ok || size == 0 {
-            return String::new();
+            return (String::new(), String::new());
         }
         let full = String::from_utf16_lossy(&buf[..size as usize]);
-        full.rsplit('\\').next().unwrap_or("").to_string()
+        let name = full.rsplit('\\').next().unwrap_or("").to_string();
+        (name, full)
     }
 }
 
@@ -136,6 +195,16 @@ pub fn activate_or_toggle_window(hwnd_raw: isize) {
         } else {
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+}
+
+pub fn focus_window(hwnd_raw: isize) {
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 
@@ -158,6 +227,10 @@ pub fn launch_command(command: &str, args: &str) {
             SW_SHOWNORMAL,
         );
     }
+}
+
+pub fn open_wifi_settings() {
+    launch_command("ms-settings:network-wifi", "");
 }
 
 /// Opens the native Windows Start menu without installing any keyboard hook.

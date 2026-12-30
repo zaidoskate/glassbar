@@ -16,6 +16,8 @@ pub const MENU_RELOAD_CONFIG: usize = 1002;
 pub const MENU_TOGGLE_ISLAND: usize = 1003;
 pub const MENU_TOGGLE_WIDGETS: usize = 1004;
 pub const MENU_TOGGLE_NATIVE: usize = 1005;
+pub const MENU_START_TIMER: usize = 1006;
+pub const MENU_TEST_NOTIFS: usize = 1007;
 pub const MENU_EXIT: usize = 1009;
 
 pub struct TrayIcon {
@@ -51,6 +53,19 @@ impl TrayIcon {
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_CONFIG, w!("Open config.toml"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_RELOAD_CONFIG, w!("Reload Config"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_START_TIMER,
+                w!("Start 5-Min Island Timer"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_TEST_NOTIFS,
+                w!("Test Queued Notifications"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(
                 menu,
